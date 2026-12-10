@@ -1,0 +1,26 @@
+[Unit]
+Description=VibeWB closed capture and private recovery (review candidate)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=vibewb-prod
+Group=vibewb-prod
+WorkingDirectory=/opt/vibewb-production-r1
+LoadCredential=app-db:/etc/vibewb-production/app-db.json
+LoadCredential=login:/etc/vibewb-production/telegram-login.json
+LoadCredential=providers:/etc/vibewb-production/providers.json
+LoadCredential=source:/etc/vibewb-production/journal/source.json
+LoadCredential=journal:/etc/vibewb-production/journal/read
+LoadCredential=approval:/etc/vibewb-production/approval.json
+LoadCredential=session:/etc/vibewb-production/session
+Environment=VIBE_JOURNAL_ROLE=read CUSTOMER_FEEDBACK_EXTERNAL_ENABLED=false CUSTOMER_FEEDBACK_LIVE_ENABLED=false
+ExecStart=/opt/vibewb-production-r1/venv/bin/python -I -B /opt/vibewb-production-r1/offline_cold.py capture
+TimeoutStartSec=3600
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/vibewb-production

@@ -1,0 +1,19 @@
+R3 — частичная production-привязка, не использовать на live.
+
+База: принятый только как синтетическая обвязка commit 4055e39211133c279ce93321cb64ec4d916b2a81. R3 — отдельный приватный git-каталог и ветка, /opt, production, staging и factory не менялись.
+
+Реализованная дельта:
+
+1. offline_cold.run теперь содержит capture, native регистрацию, recover_locked конкретной зарегистрированной группы и отдельную cabinet readback внутри одного held_locks.hold_known_ids контекста. Контекст уже держит _worker и inventory_fence, поэтому используются registry.capture_locked/recover_locked без повторного захвата wrapper-ами. Registry.assert_quiet локально связывается с проверкой обеих голов, account baseline, cabinet replay и неизменённого fail-closed fence. Это намеренный отдельный процесс CLI, а не изменение web-bound.
+2. После registry capture до readback в service stdout явно печатается только идентификатор зарегистрированной группы/поколения и hash descriptor со state=registered_pending_readback и ready_to_open=false; это не объявляет readback успешным. При следующей ошибке зарегистрированная группа не исчезает из журналируемого результата.
+3. Исправлен действительный тип результата _cabinet_snapshot: соединение источника может возвращать tuple, тогда как native account_copy_postgres._private использует dict_row. Ранее сравнение fetchone() == (True,) всегда отказывало для dict_row. Тест использует реальный отдельный PostgreSQL Unix-only, обе row factory и негативную проверку следа удалённого cabinet в feedback.
+4. units/vibewb-cold-capture.service — НЕ УСТАНОВЛЕННЫЙ кандидат с User/Group, набором имён и путей LoadCredential, sandbox и read-only journal ролью как у имеющегося vibewb-erase.service. Нет [Install] и Restart=no. Статический тест сравнивает эти поля с установленной erase unit; чтение содержимого credentials не проводилось.
+
+Проверка:
+  env -u PYTHONPATH -u PYTHONHOME PYTHONDONTWRITEBYTECODE=1 /opt/vibewb-production-r1/venv/bin/python -B -m unittest -v test_r3_orchestration test_cabinet_private_pg test_candidate_unit
+
+r3-targeted-final.log: 7 tests, exit 0. `test_r3_orchestration` — синтетические unit mocks: порядок одной области удержания, вызов registry/quiet, отказ при изменении journal, сохранение регистрационного handle и неизменность AST R1 guard. Он НЕ является настоящим native PG+media capture либо тестом production identity. `test_cabinet_private_pg` использует настоящий временный отдельный PostgreSQL с минимальной синтетической схемой, не полную production schema. `test_candidate_unit` — статическая проверка, не установка и не исполнение systemd unit. Ревью J-01/J-02 повторно не проводилось.
+
+Не выполнено: supervisor холодного окна с безопасным восстановлением служб и удержанием writer/journal границы; сквозной R3 test на настоящих native registry, PG+media и обеих authority с неизменёнными production identity/TLS; подготовка и тестирование service rollback. Следовательно запрет _qualified_authority_fence не снят: capture/restore по-прежнему откажут operation_not_qualified до любого доступа к рабочим данным. Единый рабочий production capture и операционные команды запуска/возврата здесь НЕ представлены. Это незавершённая внутренняя реализация, а не требование нового разрешения Юры, не внешний блокер и не отправленный на независимое ревью полностью квалифицированный релиз.
+
+Правовая граница: нет данных, что простой stop/poll или существующий per-ID lock запрещает всех новых writer/журнальные admissions. Нельзя считать unit template, synthetic mock test или регистрацию новой группы доказательством безопасного холодного окна. R1/J01/J02 guard не менялся, live эксперимент и WB не выполнялись.

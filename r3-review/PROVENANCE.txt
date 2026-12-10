@@ -1,0 +1,5 @@
+R3 source commit: e5907412b2c0f26deb7210e0f29b14541c1ef4a4
+Base: 4055e39211133c279ce93321cb64ec4d916b2a81
+Synthetic/partial only; fence is disabled and this is NOT production qualified.
+No .git, databases, data, or actual credentials included.
+Verify: sha256sum -c SHA256SUMS

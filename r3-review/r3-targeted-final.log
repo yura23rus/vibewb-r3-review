@@ -1,0 +1,12 @@
+test_cabinet_snapshot_accepts_tuple_and_native_dict_rows (test_r3_orchestration.OrchestrationTests.test_cabinet_snapshot_accepts_tuple_and_native_dict_rows) ... ok
+test_existing_guard_rejects_before_any_binding (test_r3_orchestration.OrchestrationTests.test_existing_guard_rejects_before_any_binding) ... ok
+test_journal_drift_before_restore_is_not_success (test_r3_orchestration.OrchestrationTests.test_journal_drift_before_restore_is_not_success) ... ok
+test_production_fence_guard_is_unchanged_from_r1 (test_r3_orchestration.OrchestrationTests.test_production_fence_guard_is_unchanged_from_r1) ... ok
+test_registered_capture_and_restore_are_one_held_scope (test_r3_orchestration.OrchestrationTests.test_registered_capture_and_restore_are_one_held_scope) ... ok
+test_source_and_private_row_factories_and_positive_erasure (test_cabinet_private_pg.RealPrivatePG.test_source_and_private_row_factories_and_positive_erasure) ... ok
+test_identity_and_credentials_match_erase_unit (test_candidate_unit.CandidateUnitTests.test_identity_and_credentials_match_erase_unit) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.786s
+
+OK
