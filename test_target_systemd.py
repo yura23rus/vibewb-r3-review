@@ -99,21 +99,24 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.manager.child)
         self.assertFalse((Path(self.temp.name)/'baseline.json').exists())
 
-    def test_mixed_active_and_existing_masks_restore(self):
+    def test_preexisting_masks_refuse_before_mutation(self):
+        for kind in ('runtime', 'persistent'):
+            self.manager.units[target.TARGETS[1]]['mask'] = kind
+            with self.assertRaisesRegex(WindowError, 'preexisting_mask_unsupported'):
+                self.supervisor().run('synthetic')
+            self.assertEqual(self.manager.events, [])
+
+    def test_mixed_active_restores_in_order(self):
         m = self.manager
         m.units[target.TARGETS[0]]['active'] = 'active'
         m.units[target.TARGETS[3]]['active'] = 'active'
-        m.units[target.TARGETS[1]]['mask'] = 'runtime'
-        m.units[target.TARGETS[2]]['mask'] = 'persistent'
         baseline = copy.deepcopy(m.units)
         self.assertEqual(self.supervisor().run('synthetic'), 0)
         self.assertEqual(m.units, baseline)
-        self.assertNotIn(('unmask', target.TARGETS[1]), m.events)
-        self.assertNotIn(('unmask', target.TARGETS[2]), m.events)
         kill = m.events.index(('kill',))
         self.assertTrue(all(i > kill for i, e in enumerate(m.events) if e[0] in ('unmask', 'start')))
-        stops = [e[1] for e in m.events if e[0] == 'stop']
-        self.assertEqual(stops[0], target.TARGETS[3])
+        self.assertEqual(next(e[1] for e in m.events if e[0] == 'stop'), target.TARGETS[3])
+        self.assertEqual(m.events[-1], ('start', target.TARGETS[3]))
         self.assertFalse((Path(self.temp.name) / 'baseline.json').exists())
 
     def test_recover_after_controller_loss_kills_active_child_first(self):
@@ -153,9 +156,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.manager.events, [])
 
     def test_identity_change_and_lease_loss_refuse(self):
-        b = self.backend(); u = target.TARGETS[0]
+        b = self.backend()
         self.manager.identities[target.TARGETS[-1]] = None
-        with self.assertRaisesRegex(WindowError, 'unknown_unit_identity'): b.stop(u)
+        with self.assertRaisesRegex(WindowError, 'unknown_unit_identity'): b.check_lease()
         self.assertEqual(self.manager.events, [])
         self.manager.identities[target.TARGETS[-1]] = True
         self.manager.lease = False

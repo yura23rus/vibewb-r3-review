@@ -1,74 +1,108 @@
-"""Addressed J-01/J-02 principles for new synthetic rollback backend only."""
+"""Identity and recovery invariants on private files, without D-Bus calls."""
+
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-import rollback_lab
+import systemd_real as real
+import target_systemd as target
+import test_section6a_recovery as fixture
+from window_supervisor import WindowError
 
 
-class NewBackendSafetyTests(unittest.TestCase):
+class RecoverySafety(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory(prefix='rollback-safety-',dir=os.environ['TMPDIR'])
-        self.addCleanup(self.tmp.cleanup)
-        self.root=Path(self.tmp.name)
-        self.manager=self.root/'manager';self.manager.mkdir()
-        self.cfg={'writer':'fixture.service','timer':'fixture.timer','child':'child.service'}
-        self.b=rollback_lab.Backend(self.root,self.cfg,'')
-        self.b.unitdir=self.manager
-        for unit in (*self.b.targets,self.b.child):
-            (self.root/unit).write_text('own\n')
-            os.symlink(str(self.root/unit),self.manager/unit)
-        self.foreign=self.root/'foreign';self.foreign.write_text('foreign\n')
+        tmp = tempfile.TemporaryDirectory(prefix='section6a-recovery-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        ledger = self.root / 'ledger'
+        ledger.mkdir(mode=0o700)
+        shared = self.root / 'shared'
+        shared.mkdir()
+        self.unit = target.TARGETS[0]
+        self.runtime = shared / self.unit
+        source = self.root / self.unit
+        source.write_text('fixture')
+        self.ctl = Mock()
+        self.ctl.mask_path.return_value = self.runtime
+        pin = dict(
+            fragment=str(source),
+            sha256=real.VerifiedManager._hash(source),
+            dropins={},
+            route=fixture.provision(ledger, self.runtime, source),
+        )
+        pins = dict.fromkeys((*target.TARGETS, real.CHILD), pin)
+        self.manager = real.VerifiedManager(self.ctl, pins, ledger)
+        self.props = dict(
+            LoadState='loaded', FragmentPath=str(self.runtime), ActiveState='inactive', DropInPaths=''
+        )
+        self.ctl.show_many.return_value = {self.unit: self.props}
 
     def test_foreign_manager_fragment_with_own_link_is_not_stopped(self):
-        def prop(unit,name,**kwargs):
-            return 'loaded' if name=='LoadState' else str(self.foreign)
-        before=os.readlink(self.manager/self.b.writer)
-        with patch.object(rollback_lab,'prop',side_effect=prop),patch.object(rollback_lab,'ctl') as ctl:
-            with self.assertRaisesRegex(RuntimeError,'manager_fragment_identity_mismatch'):
-                self.b.stop(self.b.writer)
-            ctl.assert_not_called()
-        self.assertEqual(os.readlink(self.manager/self.b.writer),before)
-        self.assertEqual(self.foreign.read_text(),'foreign\n')
+        self.props['FragmentPath'] = str(self.root / 'foreign')
+        with self.assertRaisesRegex(WindowError, 'unknown_unit_identity'):
+            self.manager.stop(self.unit)
+        self.ctl.action.assert_not_called()
 
     def test_masked_foreign_manager_fragment_is_not_unmasked(self):
-        link=self.manager/self.b.writer;link.unlink();os.symlink('/dev/null',link)
-        def prop(unit,name,**kwargs):return 'masked' if name=='LoadState' else str(self.foreign)
-        with patch.object(rollback_lab,'prop',side_effect=prop),patch.object(rollback_lab,'ctl') as ctl:
-            with self.assertRaisesRegex(RuntimeError,'manager_mask_identity_mismatch'):
-                self.b.restore_mask(self.b.writer,'none')
-            ctl.assert_not_called()
-        self.assertEqual(os.readlink(link),'/dev/null')
+        self.manager._record(self.unit)
+        self.props.update(LoadState='masked', FragmentPath=str(self.root / 'foreign'))
+        with patch.object(target, '_require_qualified_scope'):
+            with self.assertRaisesRegex(WindowError, 'unexpected_recovery_state'):
+                self.manager.reconcile_mask(self.unit)
+        self.assertTrue(self.manager._record_path(self.unit).is_file())
+        self.ctl.action.assert_not_called()
+        self.ctl.reload.assert_not_called()
+
+    def test_preexisting_runtime_mask_is_untouched(self):
+        other = self.root / 'external' / self.unit
+        other.parent.mkdir()
+        other.symlink_to('/dev/null')
+        self.ctl.mask_path.return_value = other
+        self.props.update(LoadState='masked', FragmentPath=str(other))
+        before = other.lstat()
+        with patch.object(target, '_require_qualified_scope'):
+            self.manager.reconcile_mask(self.unit)
+            with self.assertRaisesRegex(WindowError, 'unknown_unit_identity'):
+                self.manager.unmask_runtime(self.unit)
+        self.assertTrue(os.path.samestat(before, other.lstat()))
+        self.ctl.action.assert_not_called()
+        self.ctl.reload.assert_not_called()
 
     def test_unknown_manager_state_does_not_stop(self):
-        with patch.object(rollback_lab,'prop',side_effect=RuntimeError('unknown_manager_state')),patch.object(rollback_lab,'ctl') as ctl:
-            with self.assertRaisesRegex(RuntimeError,'unknown_manager_state'):
-                self.b.stop(self.b.writer)
-            ctl.assert_not_called()
+        self.ctl.show_many.side_effect = WindowError('unknown_unit_state')
+        with self.assertRaisesRegex(WindowError, 'unknown_unit_state'):
+            self.manager.stop(self.unit)
+        self.ctl.action.assert_not_called()
 
     def test_unconfirmed_child_cgroup_is_not_empty(self):
-        def prop(unit,name,**kwargs):
-            return {'ActiveState':'inactive','MainPID':'0','ControlGroup':'/nonexistent/synthetic'}[name]
-        with patch.object(rollback_lab,'prop',side_effect=prop):
-            with self.assertRaisesRegex(RuntimeError,'child_cgroup_unconfirmed'):
-                self.b.child_tree_empty()
+        values = dict(ActiveState='inactive', MainPID='0', ControlGroup='/fixture')
+        self.ctl.show.side_effect = lambda unit, key: values[key]
+        with (
+            patch.object(self.manager, '_child_identity'),
+            patch.object(Path, 'read_text', side_effect=FileNotFoundError),
+        ):
+            with self.assertRaisesRegex(WindowError, 'child_cgroup_unconfirmed'):
+                self.manager.child_empty()
 
     def test_worker_rejects_nonfixture_root_before_any_manager_action(self):
-        with patch.object(rollback_lab,'ctl') as ctl:
-            with self.assertRaisesRegex(RuntimeError,'invalid_fixture_root'):
-                rollback_lab.worker(str(self.root),'run','none')
+        with patch.object(fixture, 'systemctl') as ctl:
+            with self.assertRaisesRegex(RuntimeError, 'unsafe fixture directory'):
+                fixture.worker(self.root / 'ledger', 'run', 'none')
             ctl.assert_not_called()
 
-    def test_worker_rejects_production_unit_names_before_any_manager_action(self):
-        import json
-        with tempfile.TemporaryDirectory(prefix='rollback-lab-',dir=os.environ['TMPDIR']) as d:
-            Path(d,'config.json').write_text(json.dumps({'writer':'example-web.service','timer':'example-erase.timer','child':'example-erase.service'}))
-            with patch.object(rollback_lab,'ctl') as ctl:
-                with self.assertRaisesRegex(RuntimeError,'invalid_fixture_unit'):
-                    rollback_lab.worker(d,'run','none')
-                ctl.assert_not_called()
+    def test_worker_rejects_unmapped_unit_names_before_any_manager_action(self):
+        (self.root / 'config.json').write_text(
+            json.dumps({'token': 'a' * 32, 'mapping': {self.unit: self.unit}})
+        )
+        with patch.object(fixture, 'systemctl') as ctl:
+            with self.assertRaisesRegex(RuntimeError, 'invalid fixture mapping'):
+                fixture.worker(self.root, 'run', 'none')
+            ctl.assert_not_called()
 
 
-if __name__=='__main__':unittest.main()
+if __name__ == '__main__':
+    unittest.main()
